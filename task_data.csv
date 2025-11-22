@@ -1,0 +1,2 @@
+piston_mass,piston_coordinate,tube_diameter,tube_len,pressure,gas_const,k,temperature,ku,n_mesh_cells
+0.1,0.5,0.03,2.0,5e6,287.0,1.4,300.0,0.7,300
