@@ -1,3 +1,3 @@
-pub mod lagrange_solver;
-
-pub use lagrange_solver::Task as LagrangeTask;
+pub mod solvers;
+pub use solvers::lagrange::Solver as LagrangeSolver;
+pub use solvers::{Solution, Task};
