@@ -4,13 +4,79 @@ use std::cmp::Ordering;
 
 use super::utils::{LagrangeCoordinate as LC, Solution, State, Task};
 
-pub struct Solver {
+/// Solver of the Lagrange problem that applies the von Neumann numeric scheme
+pub struct Solver
+{
+    pub n_cells: usize,     // number of mesh volumes
+    pub ku: f64,            // Kurant number
+    pub schumann: f64,      // Schumann's filter coefficient
+    pub w: f64,             // time step smoothing parameter
+    pub max_iters: usize,   // max number of iterations
+    pub termination: Box<dyn Fn(&Task, &State) -> bool>,// termination condition
 }
 
 impl Solver {
-    /// Creates solver with default parameters
-    pub fn default() -> Self {
-        Self {}
+    /// Creates solver with default parameters.
+    /// The solution will stop when the piston reaches the end of the tube
+    /// 
+    /// ## Default values
+    /// 
+    /// ```
+    /// use gasgun::LagrangeSolver;
+    /// 
+    /// let solver = LagrangeSolver::new_with_len_termination();
+    /// assert!(solver.n_cells == 300);
+    /// assert!(solver.ku == 0.8);
+    /// assert!(solver.schumann == 40.);
+    /// assert!(solver.w == 1.5);
+    /// assert!(solver.max_iters == 10_000);
+    /// ```
+    pub fn new_with_len_termination() -> Self {
+        let max_iters = 10_000;
+        let termination = Box::new(
+            move |task: &Task, st: &State| {
+                *st.x.last().unwrap() > task.tube_len
+                || st.iteration == max_iters
+            }
+        );
+        Self {
+            n_cells: 300,
+            ku: 0.8,
+            schumann: 40.,
+            w: 1.5,
+            max_iters,
+            termination,
+        }
+    }
+
+    /// Creates solver with default parameters.
+    /// The solution will stop when time reaches given `until` moment
+    /// 
+    /// ## Default values
+    /// 
+    /// ```
+    /// use gasgun::LagrangeSolver;
+    /// 
+    /// let solver = LagrangeSolver::new_with_time_termination(0.0007);
+    /// assert!(solver.n_cells == 300);
+    /// assert!(solver.ku == 0.8);
+    /// assert!(solver.schumann == 40.);
+    /// assert!(solver.w == 1.5);
+    /// assert!(solver.max_iters == 10_000);
+    /// ```
+    pub fn new_with_time_termination(until: f64) -> Self {
+        let max_iters = 10_000;
+        let termination = Box::new(
+            move |_: &Task, st: &State| st.t > until
+        );
+        Self {
+            n_cells: 300,
+            ku: 0.8,
+            schumann: 40.,
+            w: 1.5,
+            max_iters,
+            termination,
+        }
     }
 
     /// Solves the Lagrange problem in Lagrange mass coordinate
@@ -32,19 +98,46 @@ impl Solver {
         p_piston_store.push(task.pressure);
         p_breech_store.push(task.pressure);
 
-        while x_piston < task.tube_len {
+        let mut tau: f64;
+        let mut tau_prev = 0.;
+        for i in 0.. {
             let u = 0.5 * (
                 &state.v.slice(s![1..]) + &state.v.slice(s![..-1])
             );
-            let tau = self.calc_tau(&state, &u, task.k, task.ku);
-            state = self.calc_step(task, &state, &lc, tau);
+            tau = self.calc_tau(&state, &u, task.k, task.ku);
+
+            // Time step smoothing
+            if i > 0 && tau > self.w * tau_prev {
+                tau = self.w * tau_prev;
+            }
+            tau_prev = tau;
+
+            self.calc_step(&mut state, task, &lc, tau);
+            state.iteration = i;
             x_piston = *state.x.last().unwrap();
+
+            // Speed smoothing (Schumann's filter applying)
+            let v_b =
+                state.v.slice(s![..-2]);
+            let v_f =
+                state.v.slice(s![2..]);
+            let v_m =
+                state.v.slice(s![1..-1]);
+            let smoothed =
+                1. / (self.schumann + 2.) * (
+                    &v_b + self.schumann * &v_m + &v_f
+                );
+            state.v.slice_mut(s![1..-1]).assign(&smoothed);
 
             t_store.push(state.t);
             x_piston_store.push(x_piston);
             v_piston_store.push(*state.v.last().unwrap());
             p_piston_store.push(*state.pressure.last().unwrap());
             p_breech_store.push(*state.pressure.first().unwrap());
+
+            if (self.termination)(task, &state) {
+                break;
+            }
         }
 
         Solution::new(
@@ -52,11 +145,16 @@ impl Solver {
             v_piston_store,
             x_piston_store,
             p_piston_store,
-            p_breech_store
+            p_breech_store,
+            state.x.to_vec(),
+            state.v.to_vec(),
+            state.pressure.to_vec(),
+            state.density.to_vec(),
+            state.inner_energy.to_vec()
         )
     }
 
-    fn calc_step(&self, task: &Task, state: &State, lc: &LC, tau: f64) -> State {
+    fn calc_step(&self, state: &mut State, task: &Task, lc: &LC, tau: f64) {
         // Implements the von Neumann numerical method
         // - `q` is the Lagrange's coordinate (a gas cell mass) [kg]
         // - `tau` is a time step [sec]
@@ -108,14 +206,13 @@ impl Solver {
         let p_new = 
             (task.k - 1.) * &inner_e_new * &rho_new;
 
-        State {
-            t: state.t + tau,
-            v: v_new,
-            x: x_new,
-            density: rho_new,
-            pressure: p_new,
-            inner_energy: inner_e_new
-        }
+        // Update current state
+        state.t += tau;
+        state.v = v_new;
+        state.x = x_new;
+        state.density = rho_new;
+        state.pressure = p_new;
+        state.inner_energy = inner_e_new;
     }
 
     fn calc_tau(&self, state: &State, u: &Array1<f64>, k: f64, ku: f64) -> f64 {
@@ -167,6 +264,6 @@ impl Solver {
         let inner_energy = Array1::from_elem(
             (nv,), task.calc_gas_inner_energy()
         );
-        State { t: 0., v, x, density, pressure, inner_energy }
+        State { t: 0., v, x, density, pressure, inner_energy, iteration: 0 }
     }
 }

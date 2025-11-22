@@ -13,6 +13,7 @@ pub struct State {
     pub density: Array1<f64>,       // density in cells
     pub pressure: Array1<f64>,      // pressure in cells
     pub inner_energy: Array1<f64>,  // inner energy in cells
+    pub iteration: usize            // current iteration
 }
 
 /// The Lagrange coordinates of gas cells `q` and cells interfaces `qi`
@@ -37,6 +38,36 @@ pub struct Task {
 }
 
 impl Task {
+    /// Creates new `Task`'s instance
+    pub fn new((piston_mass, piston_coordinate): (f64, f64),
+               (tube_diameter, tube_len): (f64, f64),
+               gas: Gas,
+               ku: f64,
+               n_mesh_cells: usize) -> Self {
+        let (pressure, temperature, k, gas_const) =
+        match gas {
+            Gas::N2 { press, temp } => (press, temp, 1.4, 297.),
+            Gas::NH3 {press, temp} => (press, temp, 1.31, 488.),
+            Gas::H2 {press, temp} => (press, temp, 1.4, 4125.),
+            Gas::Air {press, temp} => (press, temp, 1.4, 287.),
+            Gas::He {press, temp} => (press, temp, 1.67, 2078.),
+            Gas::CO {press, temp} => (press, temp, 1.4, 297.),
+            Gas::CO2 {press, temp} => (press, temp, 1.3, 197.),
+        };
+        Self {
+            piston_mass,
+            piston_coordinate,
+            tube_diameter,
+            tube_len,
+            pressure,
+            gas_const,
+            k,
+            temperature,
+            ku,
+            n_mesh_cells,
+        }
+    }
+
     /// Reads task's parameters from given CSV file on `path`
     pub fn from_csv(path: &Path) -> Result<Self, Box<dyn Error>> {
         let mut reader = csv::Reader::from_path(path)?;
@@ -76,6 +107,11 @@ pub struct Solution {
     x_piston: Vec<f64>, // piston coordinate x_p(t)
     p_piston: Vec<f64>, // pressure on piston p_p(t)
     p_breech: Vec<f64>, // pressure on tube breech p_b(t)
+    x: Vec<f64>,        // mesh nodes coordinates at the end
+    v: Vec<f64>,        // mesh nodes speed distribution v(x)
+    p: Vec<f64>,        // pressure distribution at the end p(x)
+    rho: Vec<f64>,      // gas density
+    e: Vec<f64>,        // gas inner energy
 }
 
 impl Solution {
@@ -92,12 +128,23 @@ impl Solution {
                v_piston: Vec<f64>,
                x_piston: Vec<f64>,
                p_piston: Vec<f64>,
-               p_breech: Vec<f64>) -> Self {
-        Self { t, v_piston, x_piston, p_piston, p_breech }
+               p_breech: Vec<f64>,
+               x: Vec<f64>,
+               v: Vec<f64>,
+               p: Vec<f64>,
+               rho: Vec<f64>,
+               e: Vec<f64>) -> Self {
+        Self { t, v_piston, x_piston, p_piston, p_breech, x, v, p, rho, e }
     }
 
     /// Saves the solution into CSV file on given `path`
-    pub fn to_csv(&self, path: &Path) -> Result<()> {
+    pub fn to_csv(&self, path_time: &Path, path_mesh: &Path) -> Result<()> {
+        self.to_csv_time(path_time)?;
+        self.to_csv_mesh(path_mesh)?;
+        Ok(())
+    }
+
+    fn to_csv_time(&self, path: &Path) -> Result<()> {
         let mut writer = csv::Writer::from_path(path)?;
         writer.write_record([
             "t", "x_piston", "v_piston", "p_piston", "p_breech"
@@ -123,4 +170,40 @@ impl Solution {
         writer.flush()?;
         Ok(())
     }
+
+    fn to_csv_mesh(&self, path: &Path) -> Result<()> {
+        let mut writer = csv::Writer::from_path(path)?;
+        writer.write_record(["x", "v", "p", "rho", "e"])?;
+        
+        let zipped = izip!(
+            &self.x,
+            &self.v,
+            &self.p,
+            &self.rho,
+            &self.e
+        );
+        for (xi, vi, pi, rhoi, ei) in zipped {
+            writer.write_record(&[
+                xi.to_string(),
+                vi.to_string(),
+                pi.to_string(),
+                rhoi.to_string(),
+                ei.to_string()
+            ])?;
+        }
+
+        writer.flush()?;
+        Ok(())
+    }
+}
+
+/// Gases enum
+pub enum Gas {
+    N2 { press: f64, temp: f64 },
+    NH3 { press: f64, temp: f64 },
+    H2 { press: f64, temp: f64 },
+    Air { press: f64, temp: f64 },
+    He { press: f64, temp: f64 },
+    CO { press: f64, temp: f64 },
+    CO2 { press: f64, temp: f64 }
 }
