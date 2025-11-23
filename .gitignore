@@ -4,3 +4,5 @@
 !.gitignore
 __*__
 *.csv
+*.png
+!example-pics/*.png
