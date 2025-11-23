@@ -5,34 +5,44 @@ use std::cmp::Ordering;
 use super::utils::{LagrangeCoordinate as LC, Solution, State, Task};
 
 /// Solver of the Lagrange problem that applies the von Neumann numeric scheme
+/// 
+/// ## Fields
+/// 
+/// * `n_cells` - number of mesh volumes.
+/// * `ku` - the Kurant number.
+/// * `schumann` - the Schumann's filter coefficient.
+/// * `w` - time step smoothing parameter.
+/// * `max_iters` - max number of iterations.
+/// * `termination` - function of termination condition.
 pub struct Solver
 {
-    pub n_cells: usize,     // number of mesh volumes
-    pub ku: f64,            // Kurant number
-    pub schumann: f64,      // Schumann's filter coefficient
-    pub w: f64,             // time step smoothing parameter
-    pub max_iters: usize,   // max number of iterations
-    pub termination: Box<dyn Fn(&Task, &State) -> bool>,// termination condition
+    pub n_cells: usize,
+    pub ku: f64,
+    pub schumann: f64,
+    pub w: f64,
+    pub max_iters: usize,
+    pub termination: Box<dyn Fn(&Task, &State) -> bool>,
 }
 
 impl Solver {
     /// Creates solver with default parameters.
     /// The solution will stop when the piston reaches the end of the tube
     /// 
-    /// ## Default values
+    /// ## Example
+    /// 
+    /// ### Init
     /// 
     /// ```
     /// use gasgun::LagrangeSolver;
     /// 
-    /// let solver = LagrangeSolver::new_with_len_termination();
+    /// let solver = LagrangeSolver::new_with_len_termination(20_000);
     /// assert!(solver.n_cells == 300);
     /// assert!(solver.ku == 0.8);
     /// assert!(solver.schumann == 40.);
     /// assert!(solver.w == 1.5);
-    /// assert!(solver.max_iters == 10_000);
+    /// assert!(solver.max_iters == 20_000);
     /// ```
-    pub fn new_with_len_termination() -> Self {
-        let max_iters = 10_000;
+    pub fn new_with_len_termination(max_iters: usize) -> Self {
         let termination = Box::new(
             move |task: &Task, st: &State| {
                 *st.x.last().unwrap() > task.tube_len
@@ -52,7 +62,9 @@ impl Solver {
     /// Creates solver with default parameters.
     /// The solution will stop when time reaches given `until` moment
     /// 
-    /// ## Default values
+    /// ## Example
+    /// 
+    /// ### Init
     /// 
     /// ```
     /// use gasgun::LagrangeSolver;
@@ -79,8 +91,50 @@ impl Solver {
         }
     }
 
+    /// Creates solver with default parameters.
+    /// The solution will stop when `termination` function gives true
+    /// or iterations exceed `max_iters`
+    /// 
+    /// ## Example
+    /// 
+    /// ### Init
+    /// 
+    /// ```
+    /// use gasgun::{LagrangeSolver, State, Task};
+    /// 
+    /// let v_required = 100.;
+    /// let termination = Box::new(
+    ///     move |_: &Task, st: &State|
+    ///         *st.v.last().unwrap() > v_required
+    /// );
+    /// let solver = LagrangeSolver::new_with_termination(termination, 30_000);
+    /// assert!(solver.n_cells == 300);
+    /// assert!(solver.ku == 0.8);
+    /// assert!(solver.schumann == 40.);
+    /// assert!(solver.w == 1.5);
+    /// assert!(solver.max_iters == 30_000);
+    /// ```
+    pub fn new_with_termination(
+        termination: Box<dyn Fn(&Task, &State) -> bool>,
+        max_iters: usize
+    ) -> Self {
+        let termination = Box::new(
+            move |t: &Task, st: &State|
+                termination(t, st) || st.iteration == max_iters
+        );
+        Self {
+            n_cells: 300,
+            ku: 0.8,
+            schumann: 40.,
+            w: 1.5,
+            max_iters,
+            termination,
+        }
+    }
+
     /// Solves the Lagrange problem in Lagrange mass coordinate
-    /// using data from `task` and applying the von Neumann numerical method
+    /// using data from `task` and applying the von Neumann numerical method.
+    /// Solution continues until termination event.
     pub fn solve(&self, task: &Task) -> Solution {
         let lc = self.get_lagrange_coordinates(task);
         let mut state = self.get_initial_state(task);
